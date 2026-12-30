@@ -1,0 +1,2 @@
+url=https://www.supermercadosbh.com.br/?modal-location=true&welcome=true
+error=UnboundLocalError: cannot access local variable 'locator' where it is not associated with a value

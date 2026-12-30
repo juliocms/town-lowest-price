@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: townlowestprice
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d townlowestprice"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  collector:
+    build:
+      context: ..
+      dockerfile: docker/collector.Dockerfile
+    environment:
+      DATABASE_URL: postgresql://app:app@db:5432/townlowestprice
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      VISION_MODEL: ${VISION_MODEL:-gemini-2.5-flash}
+    volumes:
+      - ../config:/app/config:ro
+      - ../storage:/app/storage
+      - ../skills:/app/skills:ro
+      - ../memory:/app/memory:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/api.Dockerfile
+    environment:
+      DATABASE_URL: postgresql://app:app@db:5432/townlowestprice
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../services/api:/app/services/api
+      - ../storage:/app/storage:ro
+    depends_on:
+      db:
+        condition: service_healthy

@@ -1,0 +1,11 @@
+{
+  "mercado_id": "mart_minas",
+  "step": 3,
+  "source_url": "https://www.martminas.com.br/",
+  "pages": [
+    {
+      "index": 0,
+      "url": "https://www.martminas.com.br/"
+    }
+  ]
+}

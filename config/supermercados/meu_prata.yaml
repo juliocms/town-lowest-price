@@ -1,0 +1,25 @@
+id: meu_prata
+nome: Meu Prata
+ativo: true
+regiao:
+  cidade: Belo Horizonte
+  bairro_referencia: Padre Eustáquio
+  filial_id: null
+
+coleta:
+  ttl_horas: 12
+  rate_limit_s: 1.5
+  salvar_hash_raw: true
+  destino_raw: storage/raw/meu_prata
+  tipo_saida: pdf
+
+fetcher:
+  tipo: playwright_fetcher
+  url_inicial: https://www.meuprata.com.br/ # mantenha a URL que você já usa no YAML
+  timeout_s: 45
+  steps:
+    - action: wait_for_load
+      state: domcontentloaded
+    # ... mantenha seus steps 2, 3 e 4 atuais ...
+    - action: download_google_drive_pdf
+      destino: storage/raw/meu_prata/folheto.pdf

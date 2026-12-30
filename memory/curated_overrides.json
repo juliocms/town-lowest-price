@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "unit_aliases": {
+    "100g": { "base": "kg", "multiplier": 10.0 },
+    "gr": { "base": "g", "multiplier": 1.0 },
+    "lt": { "base": "L", "multiplier": 1.0 }
+  },
+  "brand_aliases": {},
+  "product_equivalence_notes": [],
+  "outlier_rules": {
+    "max_drop_ratio": 0.8,
+    "action": "quarantine_for_review"
+  }
+}

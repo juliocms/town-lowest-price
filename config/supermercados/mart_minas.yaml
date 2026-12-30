@@ -1,0 +1,43 @@
+id: mart_minas
+nome: Mart Minas
+ativo: true
+regiao:
+  cidade: Belo Horizonte
+  bairro_referencia: Padre Eustáquio
+  filial_id: belo-horizonte-silva-lobo
+
+coleta:
+  ttl_horas: 12
+  rate_limit_s: 1.5
+  salvar_hash_raw: true
+  destino_raw: storage/raw/mart_minas
+  tipo_saida: pdf
+
+fetcher:
+  tipo: playwright_fetcher
+  url_inicial: https://www.martminas.com.br/ofertas/belo-horizonte-silva-lobo/
+  timeout_s: 45
+  steps:
+    - action: wait_for_load
+      state: domcontentloaded
+    - action: click_by_text
+      text: "Ver mais ofertas"
+      expect_popup: true
+    - action: download_current_or_new_tab_pdf
+      destino: storage/raw/mart_minas/folheto.pdf
+      fallback_text: "Ver mais ofertas"
+
+parser:
+  tipo: pdf_to_vision
+  fallback_parser: vision_parser
+  skill_ref: skills/offer-vision-extraction/SKILL.md
+
+normalizacao:
+  skill_ref: skills/offer-normalization/SKILL.md
+  validade:
+    origem: fetcher_regex
+    formato_origem: "dd/mm/yy"
+  clube_fidelidade:
+    habilitado: true
+    nome_programa: "Clube Mart Minas"
+    sobrescrever_preco_regular: false

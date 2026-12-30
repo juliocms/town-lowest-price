@@ -1,0 +1,11 @@
+{
+  "mercado_id": "meu_prata",
+  "step": 2,
+  "source_url": "https://meuprata.com.br/",
+  "pages": [
+    {
+      "index": 0,
+      "url": "https://meuprata.com.br/"
+    }
+  ]
+}
