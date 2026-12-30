@@ -1,2 +1,0 @@
-url=https://www.supermercadosbh.com.br/?modal-location=true&welcome=true
-error=RuntimeError: Não foi possível obter um PDF válido para /app/storage/raw/supermercados_bh/folheto.pdf (URL atual: https://www.supermercadosbh.com.br/?modal-location=true&welcome=true)

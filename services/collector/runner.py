@@ -283,23 +283,39 @@ def run_collector(
                             campo = modal.locator("input, [role='combobox']").first
 
                         campo.click(timeout=timeout_ms)
-                        campo.fill("")
-                        campo.type("BELO HORIZONTE", delay=60)
+                        # Limpa valor pré-preenchido (ex.: botão de limpar ou SelectAll + Backspace)
+                        clear_btn = page.locator(
+                            'button[aria-label*="limpar" i], [class*="clear"], [class*="close"]'
+                        )
+                        if clear_btn.count() > 0:
+                            try:
+                                clear_btn.first.click(timeout=2000)
+                            except Exception:
+                                pass
+                        campo.press("Control+a")
+                        campo.press("Meta+a")
+                        campo.press("Backspace")
+                        campo.type("BELO HORIZONTE", delay=80)
 
                         options_loc = page.locator(
                             '[role="listbox"] [role="option"], [role="listbox"] [class*="option"]'
                         )
-                        try:
-                            options_loc.first.wait_for(
-                                state="visible", timeout=min(timeout_ms, 10000)
-                            )
-                        except PlaywrightTimeoutError:
-                            page.wait_for_timeout(1000)
 
-                        total = options_loc.count()
+                        # Aguarda o filtro do React trocar a lista inicial por opções com BELO HORIZONTE
+                        matched = False
+                        for _ in range(40):  # ~10s
+                            labels = [
+                                (options_loc.nth(i).inner_text() or "").strip()
+                                for i in range(min(options_loc.count(), 15))
+                            ]
+                            if any("belo horizonte" in lbl.lower() for lbl in labels):
+                                matched = True
+                                break
+                            page.wait_for_timeout(250)
+
                         labels = [
                             (options_loc.nth(i).inner_text() or "").strip()
-                            for i in range(min(total, 15))
+                            for i in range(min(options_loc.count(), 15))
                         ]
                         logger.info("[%s] Opções no autocomplete: %s", mercado_id, labels)
 
@@ -314,7 +330,7 @@ def run_collector(
                                     target_idx = i
                                     break
 
-                        if target_idx is None:
+                        if not matched or target_idx is None:
                             if optional:
                                 logger.warning(
                                     "[%s] Opção '%s' não encontrada; tentando prosseguir",
@@ -329,7 +345,13 @@ def run_collector(
                         chosen = options_loc.nth(target_idx)
                         chosen.scroll_into_view_if_needed(timeout=timeout_ms)
                         chosen.click(timeout=timeout_ms)
-                        page.wait_for_timeout(400)
+                        page.wait_for_timeout(300)
+
+                        # Fecha o popover do autocomplete se ele continuar cobrindo o submit
+                        listbox = page.locator('[role="listbox"]').first
+                        if listbox.count() > 0 and listbox.is_visible():
+                            page.keyboard.press("Escape")
+                            page.wait_for_timeout(300)
 
                     elif action == "click_by_selector":
                         selector = step["selector"]
@@ -347,7 +369,13 @@ def run_collector(
                             raise RuntimeError(f"Seletor não encontrado: {selector}")
                         btn = locator.first
                         btn.wait_for(state="visible", timeout=min(timeout_ms, 10000))
-                        btn.click(timeout=timeout_ms)
+                        btn.scroll_into_view_if_needed(timeout=timeout_ms)
+                        try:
+                            btn.click(timeout=min(timeout_ms, 10000))
+                        except PlaywrightTimeoutError:
+                            page.keyboard.press("Escape")
+                            page.wait_for_timeout(200)
+                            btn.click(force=True, timeout=min(timeout_ms, 10000))
                         if wait_after_ms > 0:
                             page.wait_for_timeout(wait_after_ms)
 

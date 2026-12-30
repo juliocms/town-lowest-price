@@ -1,10 +1,10 @@
 {
   "mercado_id": "supermercados_bh",
-  "collected_at": "2026-12-30T21:59:47.665792+00:00",
+  "collected_at": "2026-12-30T23:17:30.570630+00:00",
   "url_inicial": "https://www.supermercadosbh.com.br/folhetos",
   "pdf_url": "https://stgrsbhprd.blob.core.windows.net/site-supermercados-bh/mov-folheto/01a2756d-391d-7aae-9183-9e0a2eb02e4c/f72d7acf-352b-4f68-9c2b-88ce74edf1e9.pdf",
   "pdf_path": "/app/storage/raw/supermercados_bh/folheto.pdf",
   "page_count": 2,
-  "validade_texto": "Válidas para as lojas em Minas Gerais (exc. as lojas Atacado) até o dia 31/12/2026.",
+  "validade_texto": "Válidas para as lojas em Minas Gerais (exc. as lojas atacadado) até o dia 31/12/2026.",
   "offers_count": 83
 }

@@ -1,2 +1,0 @@
-url=https://www.supermercadosbh.com.br/?modal-location=true&welcome=true
-error=RuntimeError: Opção 'BELO HORIZONTE - (MG)' não encontrada no autocomplete
