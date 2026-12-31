@@ -1,10 +1,13 @@
 {
   "mercado_id": "meu_prata",
-  "collected_at": "2026-12-31T21:14:15.558617+00:00",
+  "collected_at": "2026-12-31T21:22:46.702513+00:00",
   "url_inicial": "https://www.meuprata.com.br/",
   "pdf_url": "https://drive.google.com/file/d/1qSi_gfDcBSrkMOHRh6AyN0NQZBbsVAbT/view?usp=sharing",
   "pdf_path": "/app/storage/raw/meu_prata/folheto.pdf",
   "pdf_sha256": "49aa7adb5711785f6380702a338c5423638471d229318737ea28f64b09ba7303",
-  "validade_texto": null,
-  "skipped": true
+  "page_count": 2,
+  "validade_texto": "03/12/2026 a 06/12/2026",
+  "offers_count": 26,
+  "retries": 1,
+  "skipped": false
 }
