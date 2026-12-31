@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from playwright.sync_api import (
 from services.collector.db import (
     get_connection,
     hash_exists,
-    save_collection,
+    persist_run_offers_atomic,
 )
 from services.collector.pdf_to_images import convert_pdf_to_images
 from services.collector.vision_parser import parse_pages_with_vision
@@ -33,6 +34,14 @@ def _root_dir() -> Path:
     if env_root:
         return Path(env_root)
     return Path("/app") if Path("/app/config").exists() else Path.cwd()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _looks_like_pdf_url(url: str) -> bool:
@@ -192,6 +201,7 @@ def list_active_markets(root_dir: Path | None = None) -> list[str]:
 def run_collector(
     mercado_id: str,
     dry_run: bool = False,
+    force: bool = False,
     config_dir: Path | str | None = None,
     root_dir: Path | str | None = None,
 ) -> dict[str, Any]:
@@ -209,14 +219,19 @@ def run_collector(
         resolved_root = _root_dir()
 
     cfg = load_market_config(mercado_id, resolved_root)
-    # Use `resolved_root` no lugar de `root_dir` dentro da função
     fetcher = cfg.get("fetcher") or {}
     url_inicial = fetcher["url_inicial"]
     timeout_s = int(fetcher.get("timeout_s", 45))
     timeout_ms = timeout_s * 1000
     steps = fetcher.get("steps") or []
 
-    logger.info("[%s] Iniciando coleta (dry_run=%s) em %s", mercado_id, dry_run, url_inicial)
+    logger.info(
+        "[%s] Iniciando coleta (dry_run=%s, force=%s) em %s",
+        mercado_id,
+        dry_run,
+        force,
+        url_inicial,
+    )
 
     captured_pdf_urls: list[str] = []
     extracted: dict[str, Any] = {}
@@ -260,7 +275,7 @@ def run_collector(
                             page.wait_for_load_state(state, timeout=min(timeout_ms, 20000))
                         except PlaywrightTimeoutError:
                             page.wait_for_timeout(1500)
-                            
+
                     elif action == "select_location_if_modal":
                         region_text = step.get("region_text", "BELO HORIZONTE - (MG)")
                         optional = bool(step.get("optional", True))
@@ -283,7 +298,6 @@ def run_collector(
                             campo = modal.locator("input, [role='combobox']").first
 
                         campo.click(timeout=timeout_ms)
-                        # Limpa valor pré-preenchido (ex.: botão de limpar ou SelectAll + Backspace)
                         clear_btn = page.locator(
                             'button[aria-label*="limpar" i], [class*="clear"], [class*="close"]'
                         )
@@ -301,9 +315,8 @@ def run_collector(
                             '[role="listbox"] [role="option"], [role="listbox"] [class*="option"]'
                         )
 
-                        # Aguarda o filtro do React trocar a lista inicial por opções com BELO HORIZONTE
                         matched = False
-                        for _ in range(40):  # ~10s
+                        for _ in range(40):
                             labels = [
                                 (options_loc.nth(i).inner_text() or "").strip()
                                 for i in range(min(options_loc.count(), 15))
@@ -347,7 +360,6 @@ def run_collector(
                         chosen.click(timeout=timeout_ms)
                         page.wait_for_timeout(300)
 
-                        # Fecha o popover do autocomplete se ele continuar cobrindo o submit
                         listbox = page.locator('[role="listbox"]').first
                         if listbox.count() > 0 and listbox.is_visible():
                             page.keyboard.press("Escape")
@@ -440,7 +452,7 @@ def run_collector(
                             )
 
                     elif action == "download_current_or_new_tab_pdf":
-                        destino = root_dir / step["destino"]
+                        destino = resolved_root / step["destino"]
                         pdf_url = download_current_or_new_tab_pdf(
                             context=context,
                             source_page=page,
@@ -457,7 +469,7 @@ def run_collector(
                         )
 
                     elif action == "download_google_drive_pdf":
-                        destino = root_dir / step["destino"]
+                        destino = resolved_root / step["destino"]
                         destino.parent.mkdir(parents=True, exist_ok=True)
                         drive_url = page.evaluate(
                             """() => {
@@ -488,7 +500,7 @@ def run_collector(
                     else:
                         raise ValueError(f"Ação desconhecida no YAML: {action}")
                 except Exception as exc:
-                    _save_debug_snapshot(page, mercado_id, idx, str(action), exc, root_dir)
+                    _save_debug_snapshot(page, mercado_id, idx, str(action), exc, resolved_root)
                     raise
         finally:
             browser.close()
@@ -496,18 +508,51 @@ def run_collector(
     if pdf_path is None or not pdf_path.exists():
         raise RuntimeError(f"[{mercado_id}] Nenhum PDF foi salvo")
 
+    pdf_sha256 = _sha256_file(pdf_path)
+    manifest_path = pdf_path.parent / "manifest.json"
+
+    if not dry_run and not force:
+        with get_connection() as conn:
+            if hash_exists(conn, mercado_id, pdf_sha256):
+                logger.info(
+                    "[%s] PDF já processado (pdf_sha256=%s...), pulando Vision e persistência",
+                    mercado_id,
+                    pdf_sha256[:12],
+                )
+                manifest = {
+                    "mercado_id": mercado_id,
+                    "collected_at": datetime.now(timezone.utc).isoformat(),
+                    "url_inicial": url_inicial,
+                    "pdf_url": extracted.get("pdf_url"),
+                    "pdf_path": str(pdf_path),
+                    "pdf_sha256": pdf_sha256,
+                    "validade_texto": extracted.get("validade_texto"),
+                    "skipped": True,
+                }
+                manifest_path.write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                return manifest
+
     pages_dir = pdf_path.parent / "pages"
     image_paths = convert_pdf_to_images(pdf_path, pages_dir)
     logger.info("[%s] %d página(s) convertida(s) em PNG", mercado_id, len(image_paths))
 
     vision_result = parse_pages_with_vision(image_paths, mercado_id=mercado_id)
+    retries = 0
     if isinstance(vision_result, dict):
         offers = vision_result.get("offers") or []
+        retries = int(vision_result.get("retries") or 0)
         if not extracted.get("validade_texto") and vision_result.get("validade_texto"):
             extracted["validade_texto"] = vision_result["validade_texto"]
     else:
         offers = vision_result or []
-    logger.info("[%s] Vision extraiu %d oferta(s)", mercado_id, len(offers))
+    logger.info(
+        "[%s] Vision extraiu %d oferta(s) (retries=%d)",
+        mercado_id,
+        len(offers),
+        retries,
+    )
 
     manifest = {
         "mercado_id": mercado_id,
@@ -515,31 +560,39 @@ def run_collector(
         "url_inicial": url_inicial,
         "pdf_url": extracted.get("pdf_url"),
         "pdf_path": str(pdf_path),
+        "pdf_sha256": pdf_sha256,
         "page_count": len(image_paths),
         "validade_texto": extracted.get("validade_texto"),
         "offers_count": len(offers),
+        "retries": retries,
+        "skipped": False,
     }
-    manifest_path = pdf_path.parent / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     logger.info("[%s] manifest.json salvo em %s", mercado_id, manifest_path)
 
     if dry_run:
         return manifest
 
-    with get_connection() as conn:
-        if hash_exists(conn, mercado_id, manifest["pdf_url"] or str(pdf_path)):
-            logger.info("[%s] Execução já existente (idempotente), ignorando persistência", mercado_id)
-            return manifest
-        run_id = save_collection(
-            conn,
-            mercado_id=mercado_id,
-            cfg=cfg,
-            offers=offers,
-            validade_texto=extracted.get("validade_texto"),
-            pdf_path=str(pdf_path),
-            page_count=len(image_paths),
-        )
-        conn.commit()
-        manifest["run_id"] = run_id
-
+    result = persist_run_offers_atomic(
+        mercado_id=mercado_id,
+        offers=offers,
+        validade_texto=extracted.get("validade_texto"),
+        pdf_path=str(pdf_path),
+        pdf_sha256=pdf_sha256,
+        page_count=len(image_paths),
+        retries=retries,
+        force=force,
+        cfg=cfg,
+    )
+    manifest.update(result)
+    logger.info(
+        "[%s] Persistência: run_id=%s status=%s skipped=%s offers=%s review=%s",
+        mercado_id,
+        manifest.get("run_id"),
+        manifest.get("status"),
+        manifest.get("skipped"),
+        manifest.get("offers_count"),
+        manifest.get("review_count"),
+    )
     return manifest
+

@@ -77,7 +77,10 @@ def _call_gemini_batch(
     body = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
 
+    retries_total = 0
+    status_503_count = 0
     last_err: Exception | None = None
+
     for model in models:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -92,6 +95,8 @@ def _call_gemini_batch(
             except error.HTTPError as exc:
                 last_err = exc
                 err_body = exc.read().decode("utf-8", errors="replace")[:500]
+                if exc.code == 503:
+                    status_503_count += 1
                 logger.warning(
                     "vision_parser HTTP %s mercado=%s model=%s attempt=%d/%d body=%s",
                     exc.code,
@@ -102,6 +107,7 @@ def _call_gemini_batch(
                     err_body,
                 )
                 if exc.code in RETRYABLE_STATUS and attempt < max_retries - 1:
+                    retries_total += 1
                     sleep_s = (2**attempt) + random.uniform(0.1, 0.8)
                     time.sleep(sleep_s)
                     continue
@@ -117,6 +123,7 @@ def _call_gemini_batch(
                     exc,
                 )
                 if attempt < max_retries - 1:
+                    retries_total += 1
                     time.sleep((2**attempt) + random.uniform(0.1, 0.8))
                     continue
                 break
@@ -170,30 +177,44 @@ def _call_gemini_batch(
             continue
 
         if isinstance(parsed, list):
-            return {"validade_texto": None, "offers": parsed}
+            return {
+                "validade_texto": None,
+                "offers": parsed,
+                "retries": retries_total,
+                "http_503": status_503_count,
+            }
         if isinstance(parsed, dict):
             return {
                 "validade_texto": parsed.get("validade_texto"),
                 "offers": parsed.get("offers") or [],
+                "retries": retries_total,
+                "http_503": status_503_count,
             }
 
     if last_err:
         logger.error(
-            "vision_parser falhou em todos os modelos mercado=%s last_err=%s",
+            "vision_parser falhou em todos os modelos mercado=%s last_err=%s retries=%d http_503=%d",
             mercado_id,
             last_err,
+            retries_total,
+            status_503_count,
         )
-    return {"validade_texto": None, "offers": []}
+    return {
+        "validade_texto": None,
+        "offers": [],
+        "retries": retries_total,
+        "http_503": status_503_count,
+    }
 
 
 def parse_pages_with_vision(pages: list[Path], mercado_id: str) -> dict[str, Any]:
     api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     if not api_key or not pages:
-        return {"validade_texto": None, "offers": []}
+        return {"validade_texto": None, "offers": [], "retries": 0, "http_503": 0}
 
     valid_pages = [p for p in pages if p.exists()]
     if not valid_pages:
-        return {"validade_texto": None, "offers": []}
+        return {"validade_texto": None, "offers": [], "retries": 0, "http_503": 0}
 
     batch_size = max(1, int(os.getenv("VISION_BATCH_SIZE", "1")))
     primary_model = os.getenv("VISION_MODEL", "gemini-3.5-flash-lite")
@@ -201,6 +222,8 @@ def parse_pages_with_vision(pages: list[Path], mercado_id: str) -> dict[str, Any
 
     all_offers: list[dict[str, Any]] = []
     validade_texto: str | None = None
+    retries_total = 0
+    status_503_count = 0
 
     indexed = list(enumerate(valid_pages, start=1))
     for i in range(0, len(indexed), batch_size):
@@ -211,6 +234,8 @@ def parse_pages_with_vision(pages: list[Path], mercado_id: str) -> dict[str, Any
             api_key=api_key,
             models=models,
         )
+        retries_total += int(result.get("retries") or 0)
+        status_503_count += int(result.get("http_503") or 0)
         if not validade_texto and result.get("validade_texto"):
             validade_texto = result["validade_texto"]
         offers = result.get("offers") or []
@@ -220,4 +245,6 @@ def parse_pages_with_vision(pages: list[Path], mercado_id: str) -> dict[str, Any
     return {
         "validade_texto": validade_texto,
         "offers": all_offers,
+        "retries": retries_total,
+        "http_503": status_503_count,
     }

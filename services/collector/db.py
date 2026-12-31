@@ -12,6 +12,27 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
+DEFAULT_SEED_MARKETS: dict[str, dict[str, str | None]] = {
+    "mart_minas": {
+        "nome": "Mart Minas",
+        "cidade": "Belo Horizonte - MG",
+        "bairro_referencia": "Silva Lobo",
+        "filial_id": "belo-horizonte-silva-lobo",
+    },
+    "meu_prata": {
+        "nome": "Meu Prata",
+        "cidade": "Belo Horizonte - MG",
+        "bairro_referencia": "Padre Eustáquio",
+        "filial_id": None,
+    },
+    "supermercados_bh": {
+        "nome": "Supermercados BH",
+        "cidade": "Belo Horizonte - MG",
+        "bairro_referencia": None,
+        "filial_id": None,
+    },
+}
+
 
 def get_database_url() -> str:
     url = os.getenv("DATABASE_URL")
@@ -19,9 +40,9 @@ def get_database_url() -> str:
         return url
     host = os.getenv("POSTGRES_HOST", "db")
     port = os.getenv("POSTGRES_PORT", "5432")
-    db = os.getenv("POSTGRES_DB", "town_lowest_price")
-    user = os.getenv("POSTGRES_USER", "postgres")
-    password = os.getenv("POSTGRES_PASSWORD", "postgres")
+    db = os.getenv("POSTGRES_DB", "townlowestprice")
+    user = os.getenv("POSTGRES_USER", "app")
+    password = os.getenv("POSTGRES_PASSWORD", "app")
     return f"postgresql://{user}:{password}@{host}:{port}/{db}"
 
 
@@ -29,12 +50,20 @@ def get_connection() -> psycopg.Connection[Any]:
     return psycopg.connect(get_database_url(), autocommit=False)
 
 
-def _file_sha256(pdf_path: str | Path | None) -> str:
+def compute_content_hash(
+    pdf_path: str | Path | None = None,
+    pdf_sha256: str | None = None,
+    raw_bytes: bytes | None = None,
+) -> str:
+    if pdf_sha256 and pdf_sha256.strip():
+        return pdf_sha256.strip().lower()
+    if raw_bytes is not None:
+        return hashlib.sha256(raw_bytes).hexdigest()
     if not pdf_path:
         return hashlib.sha256(b"").hexdigest()
     p = Path(pdf_path)
     if not p.exists() or not p.is_file():
-        return hashlib.sha256(str(pdf_path).encode("utf-8")).hexdigest()
+        raise FileNotFoundError(f"Arquivo PDF inexistente para hash: {pdf_path}")
     h = hashlib.sha256()
     with p.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
@@ -42,19 +71,8 @@ def _file_sha256(pdf_path: str | Path | None) -> str:
     return h.hexdigest()
 
 
-def _run_hash_raw(
-    mercado_id: str,
-    pdf_path: str | Path | None,
-    digest: str,
-    page_count: int,
-    validade_texto: str | None,
-) -> str:
-    payload = f"{mercado_id}|{pdf_path or ''}|{digest}|{page_count}|{validade_texto or ''}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def _normalize_product_name(name: str) -> str:
-    nfkd = unicodedata.normalize("NFKD", name)
+    nfkd = unicodedata.normalize("NFKD", name or "")
     ascii_only = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
     cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", ascii_only.lower())
     return re.sub(r"\s+", " ", cleaned).strip()
@@ -126,59 +144,45 @@ def _parse_validity_range(validade_texto: str | None) -> tuple[date | None, date
     return None, None
 
 
-def _resolve_mercado_id(
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    fallback_first_arg: Any = None,
-) -> str:
-    cfg = kwargs.get("cfg") or {}
-    coleta_cfg = cfg.get("coleta") if isinstance(cfg.get("coleta"), dict) else {}
-    manifest = kwargs.get("manifest") if isinstance(kwargs.get("manifest"), dict) else {}
-    pdf_candidate = (
-        kwargs.get("pdf_path")
-        or kwargs.get("pdf_arquivo")
-        or manifest.get("pdf_path")
-        or ""
+def ensure_supermercado(
+    cur: psycopg.Cursor[Any],
+    mercado_id: str,
+    cfg: dict[str, Any] | None = None,
+) -> None:
+    cfg = cfg or {}
+    regiao = cfg.get("regiao") if isinstance(cfg.get("regiao"), dict) else {}
+    seed = DEFAULT_SEED_MARKETS.get(mercado_id, {})
+
+    nome = cfg.get("nome") or seed.get("nome") or mercado_id.replace("_", " ").title()
+    cidade = (
+        cfg.get("cidade")
+        or regiao.get("cidade")
+        or seed.get("cidade")
+        or "Belo Horizonte - MG"
     )
-    inferred_from_path = ""
-    if pdf_candidate:
-        p = Path(str(pdf_candidate))
-        inferred_from_path = (
-            p.parent.name if p.parent.name not in ("", ".", "raw", "pages") else ""
-        )
+    bairro = (
+        cfg.get("bairro_referencia")
+        or regiao.get("bairro_referencia")
+        or seed.get("bairro_referencia")
+    )
+    filial_id = (
+        cfg.get("filial_id")
+        or regiao.get("filial_id")
+        or seed.get("filial_id")
+    )
 
-    candidates = [
-        kwargs.get("mercado_id"),
-        manifest.get("mercado_id"),
-        cfg.get("id") if isinstance(cfg, dict) else None,
-        cfg.get("mercado_id") if isinstance(cfg, dict) else None,
-        cfg.get("mercado") if isinstance(cfg, dict) else None,
-        cfg.get("slug") if isinstance(cfg, dict) else None,
-        coleta_cfg.get("mercado_id"),
-        args[0] if len(args) > 0 and isinstance(args[0], str) else None,
-        fallback_first_arg if isinstance(fallback_first_arg, str) else None,
-        inferred_from_path,
-    ]
-    for cand in candidates:
-        if cand is not None:
-            val = str(cand).strip()
-            if val:
-                return val
-    return ""
-
-
-def _ensure_market_row(cur: psycopg.Cursor[Any], mercado_id: str, cfg: dict[str, Any]) -> None:
-    exists = cur.execute("SELECT to_regclass('public.markets') AS tbl;").fetchone()
-    if not exists or not (exists[0] if not isinstance(exists, dict) else exists.get("tbl")):
-        return
-    nome = (cfg.get("nome") if isinstance(cfg, dict) else None) or mercado_id.replace("_", " ").title()
     cur.execute(
         """
-        INSERT INTO markets (id, nome)
-        VALUES (%s, %s)
-        ON CONFLICT (id) DO NOTHING;
+        INSERT INTO supermercados (id, nome, cidade, bairro_referencia, filial_id)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (id) DO UPDATE
+        SET
+            nome = EXCLUDED.nome,
+            cidade = EXCLUDED.cidade,
+            bairro_referencia = COALESCE(EXCLUDED.bairro_referencia, supermercados.bairro_referencia),
+            filial_id = COALESCE(EXCLUDED.filial_id, supermercados.filial_id);
         """,
-        (mercado_id, nome),
+        (mercado_id, nome, cidade, bairro, filial_id),
     )
 
 
@@ -190,10 +194,9 @@ def hash_exists(
     if isinstance(conn_or_mercado_id, psycopg.Connection):
         conn = conn_or_mercado_id
         if hash_raw is None:
-            digest = mercado_id_or_hash
             row = conn.execute(
                 "SELECT 1 FROM offer_runs WHERE hash_raw = %s LIMIT 1;",
-                (digest,),
+                (mercado_id_or_hash,),
             ).fetchone()
             return row is not None
         row = conn.execute(
@@ -202,12 +205,10 @@ def hash_exists(
         ).fetchone()
         return row is not None
 
-    mercado_id = conn_or_mercado_id
-    digest = mercado_id_or_hash
     with psycopg.connect(get_database_url()) as conn:
         row = conn.execute(
             "SELECT 1 FROM offer_runs WHERE mercado_id = %s AND hash_raw = %s LIMIT 1;",
-            (mercado_id, digest),
+            (conn_or_mercado_id, mercado_id_or_hash),
         ).fetchone()
     return row is not None
 
@@ -219,147 +220,136 @@ def persist_run_offers_atomic(
     pdf_path: str | None = None,
     pdf_sha256: str | None = None,
     page_count: int = 0,
-    existing_run_id: int | None = None,
-) -> int:
+    retries: int = 0,
+    force: bool = False,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     mercado_clean = str(mercado_id or "").strip()
     if not mercado_clean:
-        raise ValueError("mercado_id vazio ao salvar coleção em offer_runs")
+        raise ValueError("mercado_id vazio ao persistir run em offer_runs")
+
+    digest = compute_content_hash(pdf_path=pdf_path, pdf_sha256=pdf_sha256)
+    hash_raw = digest  # idempotência estrita por conteúdo do PDF/folheto por mercado_id
+
     with get_connection() as conn:
-        run_id = save_collection(
-            conn,
-            mercado_id=mercado_clean,
-            offers=offers,
-            validade_texto=validade_texto,
-            pdf_path=pdf_path,
-            pdf_sha256=pdf_sha256,
-            page_count=page_count,
-            existing_run_id=existing_run_id,
-        )
-        conn.commit()
-        return int(run_id)
-
-
-def save_collection(
-    conn_or_mercado_id: psycopg.Connection[Any] | str | None = None,
-    *args: Any,
-    **kwargs: Any,
-) -> Any:
-    if isinstance(conn_or_mercado_id, psycopg.Connection):
-        conn = conn_or_mercado_id
-        cfg = kwargs.get("cfg") or {}
-        mercado_id = _resolve_mercado_id(args, kwargs)
-        if not mercado_id:
-            raise ValueError("mercado_id vazio ao salvar coleção em offer_runs")
-
-        offers = kwargs.get("offers") if "offers" in kwargs else (args[1] if len(args) > 1 else [])
-        validade_texto = kwargs.get("validade_texto")
-        pdf_path = kwargs.get("pdf_path") or kwargs.get("pdf_arquivo")
-        pdf_sha256 = kwargs.get("pdf_sha256")
-        page_count = int(kwargs.get("page_count") or 0)
-        existing_run_id = kwargs.get("existing_run_id")
-
-        if isinstance(offers, dict):
-            validade_texto = offers.get("validade_texto", validade_texto)
-            offers_list = offers.get("offers") or []
-        else:
-            offers_list = offers or []
-
-        now = datetime.now(timezone.utc)
-        parsed_ini, parsed_fim = _parse_validity_range(validade_texto)
-        digest = pdf_sha256 or kwargs.get("hash_raw") or _file_sha256(pdf_path)
-        hash_raw = kwargs.get("hash_raw") or _run_hash_raw(
-            mercado_id, pdf_path, digest, page_count, validade_texto
-        )
-        valid_offers = [
-            o
-            for o in offers_list
-            if isinstance(o, dict) and (o.get("produto_bruto") or "").strip()
-        ]
-
         with conn.cursor(row_factory=dict_row) as cur:
-            _ensure_market_row(cur, mercado_id, cfg if isinstance(cfg, dict) else {})
+            ensure_supermercado(cur, mercado_clean, cfg)
 
-            if existing_run_id is not None:
+            existing = cur.execute(
+                "SELECT id FROM offer_runs WHERE mercado_id = %s AND hash_raw = %s;",
+                (mercado_clean, hash_raw),
+            ).fetchone()
+
+            if existing and not force:
+                conn.rollback()
+                return {
+                    "skipped": True,
+                    "run_id": int(existing["id"]),
+                    "hash_raw": hash_raw,
+                }
+
+            parsed_ini, parsed_fim = _parse_validity_range(validade_texto)
+            now = datetime.now(timezone.utc)
+
+            valid_offers = [
+                o
+                for o in (offers or [])
+                if isinstance(o, dict)
+                and ((o.get("produto_bruto") or o.get("produto") or "").strip())
+            ]
+            review_count = sum(
+                1
+                for o in valid_offers
+                if _to_bool(o.get("requer_revisao"), False)
+                or (
+                    _to_decimal(o.get("preco_clube")) is None
+                    and _to_decimal(o.get("preco_promocional")) is None
+                    and _to_decimal(o.get("preco_regular")) is None
+                )
+            )
+            status = (
+                "ok"
+                if valid_offers and review_count == 0
+                else ("review" if valid_offers else "empty")
+            )
+
+            if existing and force:
+                run_id = int(existing["id"])
+                cur.execute("DELETE FROM offers WHERE run_id = %s;", (run_id,))
                 cur.execute(
                     """
                     UPDATE offer_runs
-                       SET hash_raw = COALESCE(%s, hash_raw),
-                           pdf_sha256 = COALESCE(%s, pdf_sha256),
-                           pdf_path = COALESCE(%s, pdf_path),
-                           page_count = CASE WHEN %s > 0 THEN %s ELSE page_count END,
-                           validade_texto = COALESCE(%s, validade_texto),
-                           validade_inicio = COALESCE(%s, validade_inicio),
-                           validade_fim = COALESCE(%s, validade_fim),
+                       SET pdf_sha256 = %s,
+                           pdf_path = %s,
+                           page_count = %s,
+                           offers_count = %s,
+                           retries = %s,
+                           review_count = %s,
+                           status = %s,
+                           validade_texto = %s,
+                           validade_inicio = %s,
+                           validade_fim = %s,
                            generated_at = %s
-                     WHERE id = %s
-                     RETURNING id;
+                     WHERE id = %s;
                     """,
                     (
-                        hash_raw,
                         digest,
-                        pdf_path,
-                        page_count,
-                        page_count,
+                        str(pdf_path) if pdf_path else None,
+                        int(page_count),
+                        len(valid_offers),
+                        int(retries),
+                        review_count,
+                        status,
                         validade_texto,
                         parsed_ini,
                         parsed_fim,
                         now,
-                        existing_run_id,
+                        run_id,
                     ),
                 )
-                row = cur.fetchone()
-                if not row:
-                    raise RuntimeError(f"offer_runs id={existing_run_id} nao encontrado")
-                run_id = int(row["id"])
-                cur.execute("DELETE FROM offers WHERE run_id = %s;", (run_id,))
             else:
-                cur.execute(
+                row = cur.execute(
                     """
                     INSERT INTO offer_runs (
                         mercado_id, hash_raw, pdf_sha256, pdf_path, page_count,
-                        validade_texto, validade_inicio, validade_fim, generated_at, created_at
+                        offers_count, retries, review_count, status,
+                        validade_texto, validade_inicio, validade_fim, generated_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (mercado_id, hash_raw) DO UPDATE
-                       SET pdf_path = COALESCE(EXCLUDED.pdf_path, offer_runs.pdf_path),
-                           page_count = CASE WHEN EXCLUDED.page_count > 0 THEN EXCLUDED.page_count ELSE offer_runs.page_count END,
-                           validade_texto = COALESCE(EXCLUDED.validade_texto, offer_runs.validade_texto),
-                           validade_inicio = COALESCE(EXCLUDED.validade_inicio, offer_runs.validade_inicio),
-                           validade_fim = COALESCE(EXCLUDED.validade_fim, offer_runs.validade_fim),
-                           generated_at = EXCLUDED.generated_at
-                     RETURNING id;
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id;
                     """,
                     (
-                        mercado_id,
+                        mercado_clean,
                         hash_raw,
                         digest,
-                        pdf_path,
-                        page_count,
+                        str(pdf_path) if pdf_path else None,
+                        int(page_count),
+                        len(valid_offers),
+                        int(retries),
+                        review_count,
+                        status,
                         validade_texto,
                         parsed_ini,
                         parsed_fim,
                         now,
-                        now,
                     ),
-                )
-                row = cur.fetchone()
+                ).fetchone()
                 run_id = int(row["id"])
-                cur.execute("DELETE FROM offers WHERE run_id = %s;", (run_id,))
 
-            for offer in valid_offers:
-                produto_bruto = str(offer.get("produto_bruto")).strip()
-                produto_norm = _normalize_product_name(produto_bruto)
-                unidade = (
-                    str(offer.get("unidade_anunciada") or offer.get("unidade") or "").strip()
-                    or "un"
+            for item in valid_offers:
+                bruto = (item.get("produto_bruto") or item.get("produto") or "").strip()
+                norm = (item.get("produto_norm") or "").strip() or _normalize_product_name(bruto)
+                unidade = (item.get("unidade") or item.get("unidade_anunciada") or "un").strip()
+                qtd_min = _to_decimal(item.get("quantidade_minima"))
+                p_reg = _to_decimal(item.get("preco_regular"))
+                p_promo = _to_decimal(item.get("preco_promocional"))
+                p_clube = _to_decimal(item.get("preco_clube"))
+                clube_flag = _to_bool(item.get("clube_fidelidade"), False)
+                req_rev = _to_bool(item.get("requer_revisao"), False) or (
+                    p_reg is None and p_promo is None and p_clube is None
                 )
-                clube = _to_bool(offer.get("clube_fidelidade"), default=False)
-                preco_promo = _to_decimal(offer.get("preco_promocional"))
-                preco_clube = _to_decimal(offer.get("preco_clube"))
-                if clube and preco_clube is None:
-                    preco_clube = preco_promo
-                val_ini = _to_date(offer.get("validade_inicio")) or parsed_ini
-                val_fim = _to_date(offer.get("validade_fim")) or parsed_fim
+                v_ini = _to_date(item.get("validade_inicio")) or parsed_ini
+                v_fim = _to_date(item.get("validade_fim")) or parsed_fim
 
                 cur.execute(
                     """
@@ -367,57 +357,38 @@ def save_collection(
                         run_id, mercado_id, produto_bruto, produto_norm, marca, ean,
                         unidade, quantidade_minima, preco_regular, preco_promocional,
                         preco_clube, clube_fidelidade, programa_clube, condicao_extra,
-                        validade_inicio, validade_fim, requer_revisao, created_at
+                        validade_inicio, validade_fim, requer_revisao
                     )
-                    VALUES (
-                        %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s,
-                        %s, %s, %s, %s,
-                        %s, %s, %s, %s
-                    );
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
                     """,
                     (
                         run_id,
-                        mercado_id,
-                        produto_bruto,
-                        produto_norm,
-                        (str(offer["marca"]).strip() if offer.get("marca") else None),
-                        (str(offer["ean"]).strip() if offer.get("ean") else None),
+                        mercado_clean,
+                        bruto,
+                        norm,
+                        item.get("marca"),
+                        item.get("ean"),
                         unidade,
-                        _to_decimal(offer.get("quantidade_minima")),
-                        _to_decimal(offer.get("preco_regular")),
-                        preco_promo,
-                        preco_clube,
-                        clube,
-                        (
-                            str(offer["programa_clube"]).strip()
-                            if offer.get("programa_clube")
-                            else None
-                        ),
-                        (
-                            str(offer["condicao_extra"]).strip()
-                            if offer.get("condicao_extra")
-                            else None
-                        ),
-                        val_ini,
-                        val_fim,
-                        _to_bool(offer.get("requer_revisao"), default=False),
-                        now,
+                        qtd_min,
+                        p_reg,
+                        p_promo,
+                        p_clube,
+                        clube_flag,
+                        item.get("programa_clube"),
+                        item.get("condicao_extra") or item.get("observacao"),
+                        v_ini,
+                        v_fim,
+                        req_rev,
                     ),
                 )
 
-        return run_id
+        conn.commit()
 
-    mercado_id = _resolve_mercado_id(args, kwargs, fallback_first_arg=conn_or_mercado_id)
-    if not mercado_id:
-        raise ValueError("mercado_id vazio ao salvar coleção em offer_runs")
-    offers = kwargs.get("offers") if "offers" in kwargs else (args[0] if len(args) > 0 else [])
-    return persist_run_offers_atomic(
-        mercado_id=mercado_id,
-        offers=offers or [],
-        validade_texto=kwargs.get("validade_texto"),
-        pdf_path=kwargs.get("pdf_path"),
-        pdf_sha256=kwargs.get("pdf_sha256"),
-        page_count=int(kwargs.get("page_count") or 0),
-        existing_run_id=kwargs.get("existing_run_id"),
-    )
+    return {
+        "skipped": False,
+        "run_id": run_id,
+        "hash_raw": hash_raw,
+        "offers_count": len(valid_offers),
+        "review_count": review_count,
+        "status": status,
+    }
